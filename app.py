@@ -13,21 +13,22 @@ FALLBACK_POSTER = "https://placeholder.com"
 
 @st.cache_resource
 def load_assets():
-    movies = pd.read_csv(BASE_DIR / "enriched_movies.csv")
-    ratings = pd.read_csv(BASE_DIR / "ratings_clean.csv")
-    svd = joblib.load(BASE_DIR / "sv_model.joblib")
+    # Automatically find the files anywhere in the repo regardless of folder depth
+    movies_matches = list(BASE_DIR.rglob("*enriched*.csv"))
+    ratings_matches = list(BASE_DIR.rglob("*ratings*.csv"))
+    model_matches = list(BASE_DIR.rglob("*.joblib"))
+
+    if not movies_matches or not ratings_matches or not model_matches:
+        all_files = [str(p.relative_to(BASE_DIR)) for p in BASE_DIR.rglob("*") if p.is_file() and ".git" not in str(p)]
+        st.error(f"Missing required files. Files currently visible on Streamlit Cloud: {all_files}")
+        st.stop()
+
+    movies = pd.read_csv(movies_matches[0])
+    ratings = pd.read_csv(ratings_matches[0])
+    svd = joblib.load(model_matches[0])
 
     if "image_url" in movies.columns:
         movies["image_url"] = movies["image_url"].astype(str).str.strip()
-        movies.loc[movies["image_url"].isin(["", "nan", "None", "NaN"]), "image_url"] = pd.NA
-    else:
-        movies["image_url"] = pd.NA
-
-    movies["text_soup"] = movies["text_soup"].fillna("")
-    tfidf = TfidfVectorizer(stop_words="english", max_features=5000)
-    tfidf_matrix = tfidf.fit_transform(movies["text_soup"])
-    return movies, ratings, svd, tfidf_matrix
-
 
 movies, ratings, svd, tfidf_matrix = load_assets()
 
