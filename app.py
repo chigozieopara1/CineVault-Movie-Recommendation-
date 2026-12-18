@@ -29,6 +29,14 @@ def load_assets():
 
     if "image_url" in movies.columns:
         movies["image_url"] = movies["image_url"].astype(str).str.strip()
+        movies.loc[movies["image_url"].isin(["", "nan", "None", "NaN"]), "image_url"] = pd.NA
+    else:
+        movies["image_url"] = pd.NA
+
+    movies["text_soup"] = movies["text_soup"].fillna("")
+    tfidf = TfidfVectorizer(stop_words="english", max_features=5000)
+    tfidf_matrix = tfidf.fit_transform(movies["text_soup"])
+    return movies, ratings, svd, tfidf_matrix
 
 movies, ratings, svd, tfidf_matrix = load_assets()
 
