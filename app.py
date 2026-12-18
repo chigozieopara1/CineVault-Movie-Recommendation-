@@ -12,7 +12,7 @@ FALLBACK_POSTER = "https://placeholder.com"
 def load_assets():
     movies = pd.read_csv("data/processed/enriched_movies.csv")
     ratings = pd.read_csv("data/raw/ratings.csv")
-    svd = joblib.load("models/svd_model.joblib")
+svd = joblib.load(BASE_DIR / "sv_model.joblib")
 
     # Clean image_url column so empty strings or spaces become proper NaN
     if "image_url" in movies.columns:
