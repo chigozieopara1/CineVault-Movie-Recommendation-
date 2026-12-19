@@ -8,7 +8,7 @@ from surprise import Dataset, Reader, SVD
 
 st.set_page_config(page_title="CineVault Movie Recommender", layout="wide")
 
-# --- BLACK BACKGROUND & GREEN SIDEBAR BUTTON STYLING ---
+# --- BLACK BACKGROUND, WHITE SIDEBAR LABELS & GREEN BUTTON STYLING ---
 st.markdown(
     """
     <style>
@@ -18,6 +18,13 @@ st.markdown(
     }
     [data-testid="stSidebar"] {
         background-color: #0E1117;
+    }
+    [data-testid="stSidebar"] label,
+    [data-testid="stSidebar"] h1,
+    [data-testid="stSidebar"] h2,
+    [data-testid="stSidebar"] h3,
+    [data-testid="stSidebar"] p {
+        color: #FFFFFF !important;
     }
     [data-testid="stSidebar"] .stButton > button {
         background-color: #1DB954 !important;
@@ -46,14 +53,19 @@ def load_assets():
     movies = pd.read_csv(movies_matches[0])
     ratings = pd.read_csv(ratings_matches[0])
 
-    # Load sv_model.joblib if present in repo; otherwise train SVD automatically in ~1.5s
+    # Build Surprise trainset mapping so .predict() always works
+    reader = Reader(rating_scale=(0.5, 5.0))
+    data = Dataset.load_from_df(ratings[["userId", "movieId", "rating"]], reader)
+    full_trainset = data.build_full_trainset()
+
     if model_matches:
         svd = joblib.load(model_matches[0])
+        # Re-attach trainset if it was stripped during compression
+        if getattr(svd, "trainset", None) is None:
+            svd.trainset = full_trainset
     else:
-        reader = Reader(rating_scale=(0.5, 5.0))
-        data = Dataset.load_from_df(ratings[["userId", "movieId", "rating"]], reader)
         svd = SVD(n_factors=50, n_epochs=20, random_state=42)
-        svd.fit(data.build_full_trainset())
+        svd.fit(full_trainset)
 
     if "image_url" in movies.columns:
         movies["image_url"] = movies["image_url"].astype(str).str.strip()
@@ -118,7 +130,7 @@ if go_clicked:
             ].copy()
 
         candidates["pred_score"] = [
-            svd.predict(user_id, mid).est for mid in candidates["movieId"]
+            svd.predict(int(user_id), int(mid)).est for mid in candidates["movieId"]
         ]
         top_recs = candidates.sort_values("pred_score", ascending=False).head(5)
 
@@ -154,9 +166,7 @@ else:
     st.info(
         "Choose your options in the sidebar and click **Go** to generate movie recommendations."
     )
-
     st.subheader("Featured Movies in CineVault")
     featured_pool = movies[(movies["n_ratings"] >= 50) & (movies["image_url"].notna())]
     if len(featured_pool) >= 5:
-        random_picks = featured_pool.sample(n=5)
-        display_grid(random_picks)
+        display_grid(featured_pool.sample(n=5))
