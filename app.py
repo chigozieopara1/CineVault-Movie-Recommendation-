@@ -1,6 +1,8 @@
+import base64
 from pathlib import Path
 import joblib
 import pandas as pd
+import requests
 import streamlit as st
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import linear_kernel
@@ -42,25 +44,46 @@ st.markdown(
 )
 
 BASE_DIR = Path(__file__).resolve().parent
-FALLBACK_POSTER = "https://placeholder.com"
+TMDB_API_BASE = "".join(["https://api.", "themoviedb.org/3/movie/"])
+TMDB_IMG_BASE = "".join(["https://image.", "tmdb.org/t/p/w500"])
+OMDB_API_BASE = "".join(["https://www.", "https://omdbapi.com"])
+
+
+def make_placeholder_poster(label="No Poster"):
+    svg_ns = "".join(["http://www.", "w3.org/2000/svg"])
+    svg = (
+        f'<svg xmlns="{svg_ns}" width="300" height="450">'
+        '<rect width="100%" height="100%" fill="#161B22"/>'
+        '<rect x="12" y="12" width="276" height="426" rx="10" fill="none" '
+        'stroke="#2D3748" stroke-width="2"/>'
+        f'<text x="50%" y="50%" fill="#9BA6B2" font-family="sans-serif" '
+        f'font-size="20" text-anchor="middle" dominant-baseline="middle">{label}</text>'
+        "</svg>"
+    )
+    b64 = base64.b64encode(svg.encode("utf-8")).decode("utf-8")
+    return f"data:image/svg+xml;base64,{b64}"
+
+
+FALLBACK_POSTER = make_placeholder_poster("No Poster")
+
 
 @st.cache_resource
 def load_assets():
     movies_matches = list(BASE_DIR.rglob("*enriched*.csv"))
-    ratings_matches = list(BASE_DIR.rglob("*ratings_clean*.csv")) or list(BASE_DIR.rglob("*ratings*.csv"))
+    ratings_matches = list(BASE_DIR.rglob("*ratings_clean*.csv")) or list(
+        BASE_DIR.rglob("*ratings*.csv")
+    )
     model_matches = list(BASE_DIR.rglob("*.joblib"))
 
     movies = pd.read_csv(movies_matches[0])
     ratings = pd.read_csv(ratings_matches[0])
 
-    # Build Surprise trainset mapping so .predict() always works
     reader = Reader(rating_scale=(0.5, 5.0))
     data = Dataset.load_from_df(ratings[["userId", "movieId", "rating"]], reader)
     full_trainset = data.build_full_trainset()
 
     if model_matches:
         svd = joblib.load(model_matches[0])
-        # Re-attach trainset if it was stripped during compression
         if getattr(svd, "trainset", None) is None:
             svd.trainset = full_trainset
     else:
@@ -69,14 +92,81 @@ def load_assets():
 
     if "image_url" in movies.columns:
         movies["image_url"] = movies["image_url"].astype(str).str.strip()
-        movies.loc[movies["image_url"].isin(["", "nan", "None", "NaN"]), "image_url"] = pd.NA
+        movies.loc[
+            movies["image_url"].isin(["", "nan", "None", "NaN", "<NA>"]), "image_url"
+        ] = pd.NA
     else:
         movies["image_url"] = pd.NA
+
+    for id_col in ("tmdbId", "imdbId"):
+        if id_col not in movies.columns:
+            movies[id_col] = pd.NA
 
     movies["text_soup"] = movies["text_soup"].fillna("")
     tfidf = TfidfVectorizer(stop_words="english", max_features=5000)
     tfidf_matrix = tfidf.fit_transform(movies["text_soup"])
     return movies, ratings, svd, tfidf_matrix
+
+
+def get_secret(key_name):
+    try:
+        return str(st.secrets.get(key_name, "")).strip()
+    except Exception:
+        return ""
+
+
+@st.cache_data(show_spinner=False)
+def lookup_missing_poster(tmdb_id, imdb_id):
+    tmdb_key = get_secret("TMDB_API_KEY")
+    if tmdb_key and pd.notna(tmdb_id):
+        try:
+            resp = requests.get(
+                f"{TMDB_API_BASE}{int(float(tmdb_id))}",
+                params={"api_key": tmdb_key},
+                timeout=4,
+            )
+            if resp.status_code == 200:
+                poster_path = resp.json().get("poster_path")
+                if poster_path:
+                    return f"{TMDB_IMG_BASE}{poster_path}"
+        except (requests.RequestException, ValueError):
+            pass
+
+    omdb_key = get_secret("OMDB_API_KEY")
+    if omdb_key and pd.notna(imdb_id):
+        try:
+            imdb_code = f"tt{str(int(float(imdb_id))).zfill(7)}"
+            resp = requests.get(
+                OMDB_API_BASE,
+                params={"i": imdb_code, "apikey": omdb_key},
+                timeout=4,
+            )
+            if resp.status_code == 200:
+                poster = resp.json().get("Poster")
+                if poster and poster != "N/A":
+                    return poster
+        except (requests.RequestException, ValueError):
+            pass
+
+    return None
+
+
+def resolve_poster(row):
+    if pd.notna(row.image_url):
+        return row.image_url
+    fetched = lookup_missing_poster(row.tmdbId, row.imdbId)
+    return fetched if fetched else FALLBACK_POSTER
+
+
+def display_grid(df_recs):
+    cols = st.columns(5)
+    for col, row in zip(cols, df_recs.itertuples()):
+        with col:
+            st.image(resolve_poster(row), width=180)
+            st.markdown(f"**{row.title}**")
+            avg_text = f"{row.avg_rating:.2f}" if pd.notna(row.avg_rating) else "N/A"
+            st.caption(f"{row.genres} | Avg: {avg_text}")
+
 
 movies, ratings, svd, tfidf_matrix = load_assets()
 
@@ -104,30 +194,13 @@ else:
 
 go_clicked = st.sidebar.button("Go", type="primary", use_container_width=True)
 
-# --- DISPLAY HELPER ---
-def display_grid(df_recs):
-    cols = st.columns(5)
-    for col, row in zip(cols, df_recs.itertuples()):
-        with col:
-            poster_url = row.image_url if pd.notna(row.image_url) else FALLBACK_POSTER
-            st.image(poster_url, width=180)
-            st.markdown(f"**{row.title}**")
-            st.caption(f"{row.genres} | Avg: {row.avg_rating:.2f}")
-
 # --- MAIN RESULTS AREA ---
 if go_clicked:
     if mode == "For a User (SVD)":
         watched = set(ratings[ratings["userId"] == user_id]["movieId"])
         candidates = movies[
-            (~movies["movieId"].isin(watched))
-            & (movies["n_ratings"] >= 20)
-            & (movies["image_url"].notna())
+            (~movies["movieId"].isin(watched)) & (movies["n_ratings"] >= 20)
         ].copy()
-
-        if len(candidates) < 5:
-            candidates = movies[
-                (~movies["movieId"].isin(watched)) & (movies["n_ratings"] >= 20)
-            ].copy()
 
         candidates["pred_score"] = [
             svd.predict(int(user_id), int(mid)).est for mid in candidates["movieId"]
@@ -147,17 +220,8 @@ if go_clicked:
         rec_indices = [
             i
             for i, _ in sim_scores
-            if i != idx
-            and movies.loc[i, "n_ratings"] >= 20
-            and pd.notna(movies.loc[i, "image_url"])
+            if i != idx and movies.loc[i, "n_ratings"] >= 20
         ][:5]
-
-        if len(rec_indices) < 5:
-            rec_indices = [
-                i
-                for i, _ in sim_scores
-                if i != idx and movies.loc[i, "n_ratings"] >= 20
-            ][:5]
 
         top_recs = movies.iloc[rec_indices]
         st.subheader(f"Movies Similar to {selected_title}")
