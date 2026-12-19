@@ -154,3 +154,9 @@ else:
     st.info(
         "Choose your options in the sidebar and click **Go** to generate movie recommendations."
     )
+
+    st.subheader("Featured Movies in CineVault")
+    featured_pool = movies[(movies["n_ratings"] >= 50) & (movies["image_url"].notna())]
+    if len(featured_pool) >= 5:
+        random_picks = featured_pool.sample(n=5)
+        display_grid(random_picks)
